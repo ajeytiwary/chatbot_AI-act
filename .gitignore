@@ -1,3 +1,42 @@
 .env
 ai_act/
 Untitled-1.ipynb
+# Large/archive/generated files
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.rar
+*.iso
+
+# Large ML/model files
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.gguf
+*.h5
+*.pb
+# Generated directories
+.brain_unpacked/
+node_modules/
+dist/
+build/
+.next/
+out/
+coverage/
+# Environment files
+.env.*
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# Logs and local editor files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

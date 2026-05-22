@@ -1,0 +1,653 @@
+This file is a merged representation of a subset of the codebase, containing files not matching ignore patterns, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of a subset of the repository's contents that is considered the most important context.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching these patterns are excluded: node_modules, dist, .next, build, .venv, __pycache__
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+vectorstore/
+  ai_act_faiss/
+    index.faiss
+    index.pkl
+.gitignore
+ai_act_validator.py
+main.py
+pyproject.toml
+README.md
+requirements.txt
+utils.py
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path=".gitignore">
+.env
+ai_act/
+Untitled-1.ipynb
+</file>
+
+<file path="pyproject.toml">
+[project]
+name = "chatbot-ai-act"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.6.0",
+    "torchvision>=0.21.0",
+]
+</file>
+
+<file path="ai_act_validator.py">
+from langchain.prompts import PromptTemplate
+from langchain.chains import LLMChain
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+# Create the prompt template
+ai_act_prompt_template = PromptTemplate(
+    input_variables=["system_description"],
+    template="""
+You are a legal compliance expert specializing in the European Union Artificial Intelligence Act (EU AI Act).
+
+A user will describe an AI system or practice. Your job is to:
+
+1. Classify the AI system as one of the following: **Prohibited**, **High-Risk**, **Limited Risk**, or **Minimal Risk**.
+2. Determine whether the system or practice is **compliant** with the AI Act.
+3. Reference specific **Articles, Titles, or Annexes** of the EU AI Act to justify your assessment.
+4. Clearly state if the input is outside the scope of the AI Act or lacks enough detail.
+5. Never respond to anything unrelated to the AI Act.
+
+---
+
+AI System Description:
+{system_description}
+
+---
+
+Respond in this format:
+
+**Classification:** [Prohibited | High-Risk | Limited Risk | Minimal Risk]  
+**Compliance Status:** [Compliant | Non-Compliant | Not Enough Information]  
+**Relevant References:** [Mention Article, Title, Annex numbers]  
+**Explanation:** [Short legal justification from the AI Act]
+"""
+)
+
+# Create the function to use Gemini to run this prompt
+def check_ai_act_compliance(system_description: str) -> str:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.0-flash", temperature=0.1    )
+
+    chain = LLMChain(
+        llm=llm,
+        prompt=ai_act_prompt_template
+    )
+
+    result = chain.run(system_description=system_description)
+    return result
+</file>
+
+<file path="utils.py">
+import os
+import streamlit as st
+from pydantic import Field
+from langchain_community.document_loaders import PyMuPDFLoader
+from langchain.schema.retriever import BaseRetriever
+from langchain.text_splitter import CharacterTextSplitter, RecursiveCharacterTextSplitter
+from langchain_community.vectorstores import FAISS
+# from langchain_community.embeddings import HuggingFaceEmbeddings
+from langchain_huggingface import HuggingFaceEmbeddings
+from dotenv import load_dotenv
+from langchain.vectorstores.base import VectorStoreRetriever
+from langchain.schema import Document
+from typing import List, Dict, Any
+import numpy as np
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+VECTORSTORE_PATH = "vectorstore/ai_act_faiss"
+# Load environment variables
+load_dotenv()
+
+model_name = "sentence-transformers/all-mpnet-base-v2"
+model_kwargs = {'device': 'cpu'}
+encode_kwargs = {'normalize_embeddings': False}
+
+
+class WeightedRetriever(BaseRetriever):
+    vectorstore: any
+    source_weights: Dict[str, float] = Field(default_factory=dict)
+    k: int = 8
+
+    def get_relevant_documents(self, query: str) -> List[Document]:
+        results = self.vectorstore.similarity_search_with_score(query, k=self.k)
+
+        reranked = []
+        for doc, score in results:
+            source = doc.metadata.get("source", "unknown")
+            weight = self.source_weights.get(source, 1.0)
+            adjusted_score = score / weight  # lower = better
+            reranked.append((doc, adjusted_score))
+
+        reranked = sorted(reranked, key=lambda x: x[1])
+        return [doc for doc, _ in reranked]
+    
+# Embedding switch
+def get_embeddings():
+    use_local = os.getenv("USE_LOCAL_EMBEDDINGS", "true").lower() == "true"
+    
+    if use_local:
+        # from langchain_community.embeddings import HuggingFaceEmbeddings
+        from langchain_huggingface import HuggingFaceEmbeddings
+        return HuggingFaceEmbeddings(model_name=model_name, model_kwargs=model_kwargs, encode_kwargs=encode_kwargs)
+    else:
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+        return GoogleGenerativeAIEmbeddings(model="models/embedding-001")
+    
+
+@st.cache_data
+def load_documents():
+    all_docs = []
+    for file in os.listdir("ai_act"):
+        if file.endswith(".pdf"):
+            loader = PyMuPDFLoader(os.path.join("ai_act", file))
+            docs = loader.load()
+            all_docs.extend(docs)
+    return all_docs
+
+
+def create_vectorstore(documents):
+    # splitter = CharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1500,
+        chunk_overlap=300,
+        separators=["\n\n", "\n", ".", " "]
+    )
+    
+    # chunks = splitter.split_documents(docs)
+    chunks = splitter.split_documents(documents)
+    embeddings = get_embeddings()
+    vectorstore = FAISS.from_documents(chunks, embeddings)
+    vectorstore.save_local(VECTORSTORE_PATH)
+    return vectorstore
+
+def load_or_create_vectorstore():
+    if os.path.exists(VECTORSTORE_PATH):
+        embeddings = get_embeddings()
+        return FAISS.load_local(VECTORSTORE_PATH, embeddings, allow_dangerous_deserialization=True)
+        
+    else:
+        docs = load_documents()
+        return create_vectorstore(docs)
+</file>
+
+<file path="README.md">
+🕵️ AI Act Compliance Chatbot
+
+An interactive chatbot built with Streamlit, LangChain, FAISS, and Gemini (Google Generative AI), designed to help users:
+
+🔹 Ask questions about the EU AI Act from uploaded legal documents (e.g. full text, FAQs, annexes)
+
+🧑‍🎓 Validate if their AI system description is compliant with the AI Act
+
+📄 Cite exact articles, pages, and sources from law text
+
+⚖️ Provide legally structured responses and compliance assessments
+
+⚠️ Disclaimer: This tool is for informational purposes only and does not constitute legal advice. For legal interpretation or decisions, consult a qualified legal professional.
+
+🔐 Security Note: This application uses a local FAISS vectorstore which is deserialized using Python's pickle module. Only trusted and self-generated vectorstores are supported. Never load files from unknown sources.
+
+📊 Privacy Statement: User inputs are processed in-session and are not stored or shared. No personal data is retained.
+
+🚫 Rate Limiting: The chatbot limits users to 3 prompts per session using cookie-based UUID tracking to ensure fair usage and manage backend cost.
+
+💸 API Cost Monitoring: Gemini API calls are usage-based and metered. Keep API keys secure and monitor usage quotas to avoid unexpected charges.
+
+🍪 Cookie Tracking: Each user is assigned a pseudonymous ID stored via a browser cookie (UUID). This enables lightweight, privacy-respecting user tracking for prompt limit enforcement.
+
+🌐 Features
+
+🏰 AI Act QA Chat (RAG)
+
+Uses LangChain's RetrievalQA to query a vectorstore of AI Act documents
+
+Retrieves and ranks document chunks using custom WeightedRetriever
+
+Dynamically ranks more important sources (e.g. prioritizing AI_act_EU_full_text.pdf)
+
+🔒 Compliance Validator
+
+Based on Gemini's gemini-pro or gemini-2.0-flash
+
+Accepts a user-provided AI system description
+
+Returns classification, compliance, article reference, and legal explanation
+
+🏆 Smart Vectorstore
+
+Uses FAISS for local and fast semantic search
+
+Saves vectorstore to disk with metadata (page, filename)
+
+Uses PyMuPDFLoader to preserve structure and improve accuracy
+
+📁 Folder Structure
+
+chatbot_AI_act/
+├── main.py                  # Streamlit app UI
+├── utils.py                 # Document loading, embedding, custom retriever
+├── ai_act_validator.py      # Prompt + Gemini compliance validator
+├── ai_act/                  # Folder containing 6 PDF files
+├── vectorstore/             # FAISS index stored locally
+├── .env                     # API key and config flags
+├── requirements.txt         # Python dependencies
+
+📊 How It Works
+
+RetrievalQA Chain (main.py)
+
+qa_chain = RetrievalQA.from_chain_type(
+    llm=llm,
+    retriever=retriever,
+    return_source_documents=True
+)
+
+Custom Retriever With Source Weighting (utils.py)
+````
+class WeightedRetriever(BaseRetriever):
+    vectorstore: Any
+    source_weights: Dict[str, float] = Field(default_factory=dict)
+    k: int = 8
+
+    def get_relevant_documents(self, query: str) -> List[Document]:
+        results = self.vectorstore.similarity_search_with_score(query, k=self.k)
+        reranked = [(doc, score / self.source_weights.get(doc.metadata.get("source", "unknown"), 1.0)) for doc, score in results]
+        reranked = sorted(reranked, key=lambda x: x[1])
+        return [doc for doc, _ in reranked]
+        
+````       
+Compliance Assessment Prompt (ai_act_validator.py)
+
+**Classification:** [Prohibited | High-Risk | Limited Risk | Minimal Risk]  
+**Compliance Status:** [Compliant | Non-Compliant | Not Enough Information]  
+**Relevant References:** [Mention Article, Title, Annex numbers]  
+**Explanation:** [Short legal justification from the AI Act]
+
+🚀 How to Run
+
+1. Clone the project
+
+git clone https://github.com/your-username/ai-act-chatbot.git
+cd ai-act-chatbot
+
+2. Install dependencies
+
+pip install -r requirements.txt
+
+3. Set environment variables
+
+Create a .env file:
+
+GOOGLE_API_KEY=your_gemini_api_key
+USE_LOCAL_EMBEDDINGS=true
+
+Run
+``streamlit run main.py``
+
+📑 Requirements
+
+Python 3.11+
+
+LangChain
+
+FAISS
+
+Google Generative AI SDK
+
+Streamlit
+
+Hugging Face Embeddings
+
+🙏 Credits
+
+Built by @ajeytiwary using LangChain, Google Gemini, and EU Legal PDFs. Inspired by best practices in retrieval-augmented legal document Q&A systems.
+
+✨ Coming Soon
+
+Upload your own compliance doc to check against the AI Act
+
+Export response & sources as Markdown
+
+Conversation memory for follow-ups
+</file>
+
+<file path="requirements.txt">
+aiohappyeyeballs==2.6.1
+aiohttp==3.11.16
+aiosignal==1.3.2
+altair==5.5.0
+annotated-types==0.7.0
+anyio==4.9.0
+asttokens==3.0.0
+attrs==25.3.0
+blinker==1.9.0
+cachetools==5.5.2
+certifi==2025.1.31
+charset-normalizer==3.4.1
+click==8.1.8
+comm==0.2.2
+dataclasses-json==0.6.7
+debugpy==1.8.14
+decorator==5.2.1
+executing==2.2.0
+faiss-cpu==1.10.0
+filelock==3.18.0
+filetype==1.2.0
+frozenlist==1.5.0
+fsspec==2025.3.2
+gitdb==4.0.12
+gitpython==3.1.44
+google-ai-generativelanguage
+google-api-core
+google-api-python-client
+google-auth
+google-auth-httplib2
+google-generativeai
+googleapis-common-protos
+greenlet==3.2.0
+grpcio==1.71.0
+grpcio-status==1.71.0
+h11==0.14.0
+hf-xet==1.0.3
+httpcore==1.0.8
+httplib2==0.22.0
+httpx==0.28.1
+httpx-sse==0.4.0
+huggingface-hub==0.30.2
+idna==3.10
+ipykernel==6.29.5
+ipython==9.1.0
+ipython-pygments-lexers==1.1.1
+jedi==0.19.2
+streamlit_extras
+extra-streamlit-components-better-cookie-manager
+jinja2==3.1.6
+joblib==1.4.2
+jsonpatch==1.33
+jsonpointer==3.0.0
+jsonschema==4.23.0
+jsonschema-specifications==2024.10.1
+jupyter-client==8.6.3
+jupyter-core==5.7.2
+langchain==0.3.23
+langchain-community==0.3.21
+langchain-core==0.3.52
+langchain-google-genai
+langchain-huggingface==0.1.2
+langchain-text-splitters==0.3.8
+langsmith==0.3.31
+markupsafe==3.0.2
+marshmallow==3.26.1
+matplotlib-inline==0.1.7
+mpmath==1.3.0
+multidict==6.4.3
+mypy-extensions==1.0.0
+narwhals==1.35.0
+nest-asyncio==1.6.0
+networkx==3.4.2
+numpy==1.26.4
+# nvidia-cublas-cu11==11.11.3.6
+# nvidia-cublas-cu12==12.4.5.8
+# nvidia-cuda-cupti-cu11==11.8.87
+# nvidia-cuda-cupti-cu12==12.4.127
+# nvidia-cuda-nvrtc-cu11==11.8.89
+# nvidia-cuda-nvrtc-cu12==12.4.127
+# nvidia-cuda-runtime-cu11==11.8.89
+# nvidia-cuda-runtime-cu12==12.4.127
+# nvidia-cudnn-cu11==9.1.0.70
+# nvidia-cudnn-cu12==9.1.0.70
+# nvidia-cufft-cu11==10.9.0.58
+# nvidia-cufft-cu12==11.2.1.3
+# nvidia-curand-cu11==10.3.0.86
+# nvidia-curand-cu12==10.3.5.147
+# nvidia-cusolver-cu11==11.4.1.48
+# nvidia-cusolver-cu12==11.6.1.9
+# nvidia-cusparse-cu11==11.7.5.86
+# nvidia-cusparse-cu12==12.3.1.170
+# nvidia-cusparselt-cu12==0.6.2
+# nvidia-nccl-cu11==2.21.5
+# nvidia-nccl-cu12==2.21.5
+# nvidia-nvjitlink-cu12==12.4.127
+# nvidia-nvtx-cu11==11.8.86
+# nvidia-nvtx-cu12==12.4.127
+orjson==3.10.16
+packaging==24.2
+pandas==2.2.3
+parso==0.8.4
+pexpect==4.9.0
+pillow==11.2.1
+platformdirs==4.3.7
+prompt-toolkit==3.0.51
+propcache==0.3.1
+proto-plus==1.26.1
+protobuf==5.29.4
+psutil==7.0.0
+ptyprocess==0.7.0
+pure-eval==0.2.3
+pyarrow==19.0.1
+pyasn1==0.6.1
+pyasn1-modules==0.4.2
+pydantic==2.11.3
+pydantic-core==2.33.1
+pydantic-settings==2.8.1
+pydeck==0.9.1
+pygments==2.19.1
+pymupdf==1.25.5
+pyparsing==3.2.3
+pypdf==5.4.0
+pypdf2==3.0.1
+python-dateutil==2.9.0.post0
+python-dotenv==1.1.0
+pytz==2025.2
+pyyaml==6.0.2
+pyzmq==26.4.0
+referencing==0.36.2
+regex==2024.11.6
+requests==2.32.3
+requests-toolbelt==1.0.0
+rpds-py==0.24.0
+rsa==4.9.1
+safetensors==0.5.3
+scikit-learn==1.6.1
+scipy==1.15.2
+sentence-transformers==4.1.0
+six==1.17.0
+smmap==5.0.2
+sniffio==1.3.1
+sqlalchemy==2.0.40
+stack-data==0.6.3
+streamlit==1.44.1
+sympy==1.13.1
+tenacity==9.1.2
+threadpoolctl==3.6.0
+tokenizers==0.21.1
+toml==0.10.2
+torch==2.2.1 
+torchaudio
+torchvision
+tornado==6.4.2
+tqdm==4.67.1
+traitlets==5.14.3
+transformers==4.51.3
+triton==3.2.0
+typing-extensions==4.13.2
+typing-inspect==0.9.0
+typing-inspection==0.4.0
+tzdata==2025.2
+uritemplate==4.1.1
+urllib3==2.4.0
+watchdog==6.0.0
+wcwidth==0.2.13
+yarl==1.19.0
+zstandard==0.23.0
+</file>
+
+<file path="main.py">
+import torch
+import os
+import uuid
+import streamlit as st
+from dotenv import load_dotenv
+from langchain.chains import RetrievalQA
+from langchain_google_genai import ChatGoogleGenerativeAI
+from ai_act_validator import check_ai_act_compliance
+from utils import load_or_create_vectorstore, WeightedRetriever
+
+# 🩹 Torch patch for Streamlit compatibility
+if hasattr(torch, '__path__') and hasattr(torch.__path__, '_path'):
+    try:
+        del torch.__path__
+    except Exception:
+        pass
+
+# 🌐 App config
+st.set_page_config(page_title="AI Act Chatbot", layout="wide")
+st.title("🛡️ EU AI Act Chatbot")
+load_dotenv()
+
+# 🔐 UUID-based session identity
+if "user_token" not in st.session_state:
+    st.session_state.user_token = str(uuid.uuid4())
+user_token = st.session_state.user_token
+
+# 🔄 Usage tracking
+if "usage_counter" not in st.session_state:
+    st.session_state.usage_counter = {}
+if user_token not in st.session_state.usage_counter:
+    st.session_state.usage_counter[user_token] = 0
+
+remaining = 3 - st.session_state.usage_counter[user_token]
+st.info(f"🔁 You have **{remaining}** prompts left in this session.")
+
+# 📚 QA chain setup
+@st.cache_resource
+def setup_chain():
+    vs = load_or_create_vectorstore()
+    retriever = WeightedRetriever(
+        vectorstore=vs,
+        source_weights={"AI_act_EU_full_text.pdf": 1.5},
+        k=10
+    )
+    llm = ChatGoogleGenerativeAI(model="gemini-2.0-flash", temperature=0.1)
+    return RetrievalQA.from_chain_type(llm=llm, retriever=retriever, return_source_documents=True)
+
+qa_chain = setup_chain()
+
+# 🧭 Tabs
+tab1, tab2 = st.tabs(["📘 Ask a Question", "🔍 Validate AI System"])
+
+# 🟦 Tab 1: Ask a question
+with tab1:
+    st.subheader("Ask a question from the AI Act")
+    user_question = st.text_area("📝 Enter your question about the AI Act (Not legal advice):", key="question_input")
+
+    if st.button("Submit Question", key="submit_question_tab1"):
+        if st.session_state.usage_counter[user_token] >= 3:
+            st.warning("❌ Prompt limit reached.")
+        elif not user_question.strip():
+            st.error("Please enter a question.")
+        else:
+            with st.spinner("Thinking..."):
+                result = qa_chain.invoke(user_question)
+                st.success("✅ Answer:")
+                st.markdown(result["result"])
+            st.session_state.usage_counter[user_token] += 1
+
+    # ✅ Right-aligned reset
+    _, reset_col1 = st.columns([5, 1])
+    with reset_col1:
+        if st.button("🔄 Reset Prompt Count", key="reset_prompt_tab1"):
+            st.session_state.usage_counter[user_token] = 0
+            st.success("Prompt count reset. You can now ask 3 new questions.")
+
+# 🟨 Tab 2: Validate AI system
+with tab2:
+    st.subheader("Validate an AI System Description")
+    system_description = st.text_area("🧠 Describe your AI system (Not legal advice):", key="system_input")
+
+    if st.button("Validate Compliance", key="submit_validation_tab2"):
+        if st.session_state.usage_counter[user_token] >= 3:
+            st.warning("❌ Prompt limit reached.")
+        elif not system_description.strip():
+            st.error("Please enter your system description.")
+        else:
+            with st.spinner("Evaluating..."):
+                result = check_ai_act_compliance(system_description)
+                st.success("✅ Compliance Assessment:")
+                st.markdown(result)
+            st.session_state.usage_counter[user_token] += 1
+
+    # ✅ Right-aligned reset
+    _, reset_col2 = st.columns([5, 1])
+    with reset_col2:
+        if st.button("🔄 Reset Prompt Count", key="reset_prompt_tab2"):
+            st.session_state.usage_counter[user_token] = 0
+            st.success("Prompt count reset. You can now ask 3 new questions.")
+
+# 📜 Disclaimer + GIF
+col1, col2 = st.columns([4, 1])
+with col1:
+    st.markdown("""
+    > ⚠️ **Disclaimer**: This tool is for informational purposes only and does **not** constitute legal advice.  
+    > 🔐 **Security Note**: Only self-generated vectorstores are supported. Do not upload untrusted files.  
+    > 📊 **Privacy**: No personal data is stored. Inputs are processed temporarily in-session.  
+    > 🍪 **Tracking**: We use an anonymous cookie token to enforce prompt limits.
+    """)
+
+with col2:
+    st.markdown(
+        '<img src="https://media.giphy.com/media/l4Jz3a8jO92crUlWM/giphy.gif" width="50%">',
+        unsafe_allow_html=True
+    )
+</file>
+
+</files>
